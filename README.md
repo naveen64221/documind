@@ -1,55 +1,89 @@
 # DocuMind
 
-Ask questions about your own documents and get answers with citations.
-DocuMind is a Retrieval-Augmented Generation (RAG) service built with Python,
-FastAPI, ChromaDB and the Claude API.
+[![CI](https://github.com/naveen64221/documind/actions/workflows/ci.yml/badge.svg)](https://github.com/naveen64221/documind/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/Python-FastAPI-009688)
+![React](https://img.shields.io/badge/React-TypeScript-3178C6)
+![Docker](https://img.shields.io/badge/Docker-ready-2496ED)
 
-> Status: Day 1 — backend API, chunking tests, Docker and CI.
-> Coming next: React UI (Day 2), evaluation suite in CI and AWS deploy (Day 3).
+**Ask questions about your documents and get answers with citations.**
+DocuMind is a full-stack Retrieval-Augmented Generation (RAG) app. Upload a PDF,
+Markdown or text file, ask a question in plain English, and get an answer that uses
+only your documents, with the exact source passages one click away. If the answer
+is not in your documents, it says so instead of guessing.
 
-## How it works
+![DocuMind screenshot](docs/images/screenshot.png)
+
+## Features
+
+- **Cited answers:** every claim links to the chunk it came from; click a source to read the original text
+- **No made-up answers:** the model must answer only from retrieved sources or say "I don't know"
+- **Upload in the browser:** .pdf, .md and .txt, with a live list of stored documents
+- **Cost and speed visible:** token usage and response time shown for every answer
+- **Tested and containerised:** 11 automated tests, Docker image, GitHub Actions CI on every push
+
+## Architecture
 
 ```
-upload file ──> extract text ──> split into overlapping chunks ──> embed ──> ChromaDB
-                                                                              │
-question ──> embed ──> find top-k similar chunks ─────────────────────────────┘
-                              │
-                              └──> Claude answers using ONLY those chunks, citing [1], [2]
+                    ┌──────────────────────── Ingest (once per document) ────────────────────────┐
+  Upload file ───▶  │ extract text ─▶ split into overlapping chunks ─▶ embed ─▶ store in ChromaDB │
+                    └─────────────────────────────────────────────────────────────────────────────┘
+                    ┌──────────────────────── Ask (every question) ──────────────────────────────┐
+  Question ──────▶  │ embed question ─▶ find top-4 similar chunks ─▶ Claude answers from them    │ ─▶ answer + sources
+                    └─────────────────────────────────────────────────────────────────────────────┘
 ```
+
+| Layer | Technology |
+|-------|-----------|
+| Frontend | React 18, TypeScript, Vite |
+| Backend API | Python, FastAPI, Pydantic |
+| Vector database | ChromaDB (local, persistent) |
+| Embeddings | all-MiniLM-L6-v2 (runs locally, free) |
+| LLM | Claude API (Anthropic) |
+| Testing | pytest (unit + API tests) |
+| DevOps | Docker, GitHub Actions |
 
 ## Design decisions
 
-- **Overlapping chunks (800 chars, 150 overlap):** a sentence that crosses a chunk
-  boundary can still be found from either side.
-- **Local embeddings (all-MiniLM-L6-v2 via ChromaDB):** free, fast, and no second API key.
-- **"I don't know" rule in the prompt:** the model must refuse instead of guessing
-  when the sources don't contain the answer.
-- **Token usage returned on every answer:** makes cost visible from day one.
+| Decision | Why |
+|----------|-----|
+| 800-character chunks with 150-character overlap | Small enough for precise search; overlap keeps sentences that cross a boundary findable |
+| Local embedding model | No cost, no second API key, documents never leave the machine for search |
+| Strict system prompt + citations | Prevents hallucination and lets users verify every answer |
+| UI shows only the sources the answer cites | Avoids showing irrelevant retrieved chunks |
+| Upsert by `file::chunk` id | Re-uploading a file replaces it instead of creating duplicates |
+| API tests use fakes for the database and LLM | Tests run in about a second, offline and free, in CI |
+
+## Problems solved during development
+
+1. **Tests could not import the app** (`ModuleNotFoundError: app`). Added `pytest.ini` with `pythonpath = .`, which also fixed CI.
+2. **A dependency upgrade broke embeddings.** `tokenizers` 1.0 removed a method ChromaDB calls. Found it in the stack trace and pinned `tokenizers<1.0`.
+3. **Irrelevant sources shown under answers.** Retrieval always returns 4 chunks; the UI now parses `[n]` citations and shows only those.
 
 ## Run locally
 
+**Requirements:** Python 3.12+, Node.js 20+, an [Anthropic API key](https://platform.claude.com)
+
+**1. Backend**
+
 ```bash
 cd backend
-python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
+python -m venv .venv
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-cp ../.env.example .env        # then put your API key in .env
-python -m app.ingest ../docs   # load the sample documents
-uvicorn app.main:app --reload
+cp ../.env.example .env             # then add your API key to .env
+python -m app.ingest ../docs        # load the sample document
+uvicorn app.main:app --reload       # http://127.0.0.1:8000
 ```
 
-Open http://localhost:8000/docs to try the API, or:
+**2. Frontend** (in a second terminal)
 
 ```bash
-curl -X POST localhost:8000/ask -H "Content-Type: application/json" \
-  -d '{"question": "When can engineers join on-call?"}'
+cd frontend
+npm install
+npm run dev                         # http://localhost:5173
 ```
 
-## Run with Docker
-
-```bash
-docker build -t documind-backend ./backend
-docker run -p 8000:8000 --env-file backend/.env -v documind-data:/data documind-backend
-```
+Open http://localhost:5173 and try: *"When can engineers join on-call?"*
 
 ## Tests
 
@@ -57,12 +91,22 @@ docker run -p 8000:8000 --env-file backend/.env -v documind-data:/data documind-
 cd backend && pytest -q
 ```
 
-GitHub Actions runs the tests and the Docker build on every push.
+GitHub Actions runs three jobs on every push: backend tests, Docker build, and frontend build.
 
 ## API
 
-| Method | Path      | Description                       |
-|--------|-----------|-----------------------------------|
-| GET    | `/health` | Health check                      |
-| POST   | `/ingest` | Upload a .txt, .md or .pdf file   |
-| POST   | `/ask`    | Ask a question, get cited answer  |
+| Method | Path         | Description                          |
+|--------|--------------|--------------------------------------|
+| GET    | `/health`    | Health check                         |
+| POST   | `/ingest`    | Upload a .txt, .md or .pdf file      |
+| GET    | `/documents` | List stored documents and chunk counts |
+| POST   | `/ask`       | Ask a question; returns answer, sources, token usage and latency |
+
+Interactive API docs: http://127.0.0.1:8000/docs
+
+## Roadmap
+
+- [ ] Evaluation suite (answer accuracy and citation checks) in CI
+- [ ] Deploy to AWS with Terraform
+- [ ] Streaming answers
+- [ ] Multi-user document collections
